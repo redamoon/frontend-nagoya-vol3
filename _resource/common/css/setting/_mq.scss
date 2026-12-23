@@ -10,8 +10,8 @@ $mq-tb  : null !default;
 $mq-sp  : null !default;
 
 // example SP + PC
-$default-mq-pc-min-width: (($spBrealPoint / $emBase) * 1em) !default; // 767~
-$default-mq-sp-max-width: ((($spBrealPoint - 1) / $emBase) * 1em) !default; // ~767
+$default-mq-pc-min-width: (($spBrealPoint * 1em) / $emBase) !default; // 767~
+$default-mq-sp-max-width: ((($spBrealPoint - 1) * 1em) / $emBase) !default; // ~767
 
 // @media screen and (min-width: $default-mq-pc-min-width) {} // 768~
 // @media screen and (max-width: $default-mq-sp-max-width) {} // ~767
