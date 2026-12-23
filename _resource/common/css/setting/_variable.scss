@@ -36,6 +36,6 @@ $color-base: #333;
 
 @mixin font-size($size: 16) {
   font-size: $size + px;
-  font-size: ($size / 10) + rem;
+  font-size: ($size * 0.1) + rem;
 }
 

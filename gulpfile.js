@@ -1,9 +1,10 @@
 'use strict';
 
+var fs = require('fs');
+var path = require('path');
 var gulp = require('gulp');
 var $ = require('gulp-load-plugins')();
-var del = require('del');
-var runSequence = require('run-sequence');
+var sass = require('gulp-sass')(require('sass'));
 
 var metalsmith = require('metalsmith');
 var layouts = require('metalsmith-layouts');
@@ -12,7 +13,7 @@ var inplace = require('metalsmith-in-place');
 
 var nunjucks = require('nunjucks');
 nunjucks.configure('./_resource/_layouts', {
-  noCache : true
+  noCache: true
 });
 
 // Gulp Config
@@ -29,78 +30,67 @@ var config = {
   ]
 };
 
-// Lint JavaScript
-gulp.task('jshint', function() {
-  return gulp.src([
-      config.resourceDir + '/**/*.js',
-      '!' + config.resourceDir + '/common/js/vendor/*'
-    ])
-    .pipe($.jshint())
-    .pipe($.jscs())
-    .pipe($.jshint.reporter('jshint-stylish'));
-});
-
-gulp.task('copy:favicon', function() {
+function copyFavicon() {
   return gulp.src([
     config.resourceDir + '/*.ico'
-  ])
+  ], {allowEmpty: true})
   .pipe(gulp.dest(config.destDir + '/'));
-});
+}
 
-// gulp.task('copy:fonts', function() {
-//   return gulp.src([
-//     config.resourceDir + '/**/*.{ttf,eot,woff,woff2}'
-//   ])
-//   .pipe(gulp.dest(config.destDir + '/'));
-// });
+async function copyImages() {
+  var files = [];
+  for await (var src of fs.promises.glob(
+    config.resourceDir + '/**/*.{gif,svg,jpg,jpeg,png}'
+  )) {
+    files.push(src);
+  }
 
-gulp.task('copy:images', function() {
-  return gulp.src([
-      config.resourceDir + '/**/*.{gif,svg}'
-    ])
-    .pipe(gulp.dest(config.destDir));
-});
+  await Promise.all(files.map(async function(src) {
+    var dest = path.join(config.destDir, path.relative(config.resourceDir, src));
+    await fs.promises.mkdir(path.dirname(dest), {recursive: true});
+    await fs.promises.copyFile(src, dest);
+  }));
+}
 
-gulp.task('scripts', ['jshint'], function() {
+function scripts() {
   return gulp.src([
       config.resourceDir + '/common/js/vendor/jquery.js',
       config.resourceDir + '/common/js/vendor/!(jquery.js)*',
       config.resourceDir + '/common/js/app.js'
     ], {
-      base: config.resourceDir + '/common/js/'
+      base: config.resourceDir + '/common/js/',
+      allowEmpty: true
     })
     .pipe($.if(!config.dev, $.concat(config.jsConcatName)))
     .pipe($.if(!config.dev, $.uglify({output: {comments: 'some'}})))
     .pipe(gulp.dest(config.destDir + '/common/js/'))
     .pipe($.size({title: 'scripts'}));
-});
+}
 
-// Optimize Images
-gulp.task('images', function() {
-  return gulp.src([config.resourceDir + '/**/*.{jpg,png}'])
-    .pipe($.cache($.imagemin({
-      progressive: true,
-      interlaced: true
-    })))
-    .pipe(gulp.dest(config.destDir))
-    .pipe($.size({title: 'images'}));
-});
-
-gulp.task('styles:main', function() {
+function stylesMain() {
   return gulp.src([
-      config.resourceDir + '/**/*.scss'
-    ])
-    .pipe($.sass().on('error', $.sass.logError))
-    .pipe($.autoprefixer({'browsers': config.autoprefixerBrowsers}))
-    .pipe($.if('*.css', $.csscomb()))
+    config.resourceDir + '/**/*.scss'
+  ])
+    .pipe(sass({
+      outputStyle: 'expanded',
+      quietDeps: true,
+      silenceDeprecations: [
+        'import',
+        'slash-div',
+        'global-builtin',
+        'legacy-js-api',
+        'color-functions'
+      ]
+    }).on('error', sass.logError))
+    .pipe($.autoprefixer({
+      overrideBrowserslist: config.autoprefixerBrowsers
+    }))
     .pipe($.if(!config.dev, $.if('*.css', $.cleanCss())))
     .pipe(gulp.dest(config.destDir))
     .pipe($.size({title: 'css'}));
-});
+}
 
-gulp.task('styles', ['styles:main']);
-
-gulp.task('htmlBuild', function(callback) {
+function htmlBuild(callback) {
   metalsmith(__dirname)
     .source(config.resourceDir)
     .destination(config.tmp)
@@ -119,29 +109,41 @@ gulp.task('htmlBuild', function(callback) {
     .build(function(err) {
       if (err) {
         console.log(err);
+        return callback(err);
       }
       return callback();
     });
-});
+}
 
-gulp.task('html', ['htmlBuild'], function() {
+function html() {
   return gulp.src([config.tmp + '/**/*.html'])
     .pipe(gulp.dest(config.destDir))
     .pipe($.size({title: 'html'}));
-});
+}
 
-gulp.task('clean', function(callback) {
-  del([config.destDir, config.tmp], {
-    dots: true,
-    force: true
-  }).then(function() {
-    return $.cache.clearAll(callback);
-  });
-});
+function clean() {
+  return Promise.all([
+    fs.promises.rm(config.destDir, {recursive: true, force: true}),
+    fs.promises.rm(config.tmp, {recursive: true, force: true})
+  ]);
+}
 
-gulp.task('server',
-    ['scripts', 'html', 'images', 'styles:main', 'copy:favicon', 'copy:images'],
-  function() {
+function setProd(done) {
+  config.dev = false;
+  done();
+}
+
+var scriptsTask = scripts;
+var htmlTask = gulp.series(htmlBuild, html);
+var buildAssets = gulp.parallel(
+  scriptsTask,
+  htmlTask,
+  copyImages,
+  stylesMain,
+  copyFavicon
+);
+
+function server(done) {
   var browserSync = require('browser-sync').create();
   browserSync.init({
     files: config.destDir + '/**/*',
@@ -151,46 +153,45 @@ gulp.task('server',
     server: {
       baseDir: config.openDir
     }
-  });
+  }, done);
 
   gulp.watch([
     config.resourceDir + '/**/*.html',
     '!' + config.resourceDir + '/common/js/**/*'
-  ], ['html']);
+  ], htmlTask);
   gulp.watch(
     [config.resourceDir + '/**/*.{scss,css}'],
-    ['styles:main']
+    stylesMain
   );
   gulp.watch(
     [config.resourceDir + '/**/*.js'],
-    ['scripts']
+    scriptsTask
   );
   gulp.watch(
-    [config.resourceDir + '/**/*.{jpg,png}'],
-    ['images', browserSync.reload]
-  );
-  gulp.watch(
-    [config.resourceDir + '/**/*.{gif,svg}'],
-    ['copy:images', browserSync.reload]
+    [config.resourceDir + '/**/*.{gif,svg,jpg,jpeg,png}'],
+    gulp.series(copyImages, function reloadImages(cb) {
+      browserSync.reload();
+      cb();
+    })
   );
   gulp.watch(
     [config.resourceDir + '/**/*.ico'],
-    ['copy:favicon', browserSync.reload]
+    gulp.series(copyFavicon, function reloadFavicon(cb) {
+      browserSync.reload();
+      cb();
+    })
   );
-});
+}
 
-// Build Develop Files, the Default Task
-gulp.task('default', ['clean'], function(callback) {
-  runSequence('styles',
-    ['scripts', 'html', 'images', 'styles:main', 'copy:favicon', 'copy:images'],
-  callback);
-});
-
-// Build Production Files, the build Task
-gulp.task('build', ['clean'], function(callback) {
-  config.dev = false;
-  // config.destDir = 'public';
-  runSequence('styles',
-    ['scripts', 'html', 'images', 'styles:main', 'copy:favicon', 'copy:images'],
-  callback);
-});
+gulp.task('copy:favicon', copyFavicon);
+gulp.task('copy:images', copyImages);
+gulp.task('images', copyImages);
+gulp.task('scripts', scriptsTask);
+gulp.task('styles:main', stylesMain);
+gulp.task('styles', stylesMain);
+gulp.task('htmlBuild', htmlBuild);
+gulp.task('html', htmlTask);
+gulp.task('clean', clean);
+gulp.task('server', gulp.series(buildAssets, server));
+gulp.task('default', gulp.series(clean, stylesMain, buildAssets));
+gulp.task('build', gulp.series(setProd, clean, stylesMain, buildAssets));
